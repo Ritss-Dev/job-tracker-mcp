@@ -6,6 +6,8 @@ mcp = FastMCP("job-tracker")
 # Store job applications in a plain in-memory list for now.
 applications: list[dict] = []
 
+ALLOWED_STATUSES = ["applied", "interview", "offer", "rejected"]
+
 
 @mcp.tool()
 def add_application(company: str, role: str, status: str = "applied") -> dict:
@@ -20,6 +22,24 @@ def add_application(company: str, role: str, status: str = "applied") -> dict:
     # Append the new application to the in-memory list.
     applications.append(application)
     return application
+
+
+@mcp.tool()
+def list_applications() -> list:
+    """Return all applications."""
+    return applications
+
+
+@mcp.tool()
+def update_status(application_id: int, status: str) -> dict:
+    """Change the status of one application."""
+    if status not in ALLOWED_STATUSES:
+        return {"error": f"Status must be one of: {', '.join(ALLOWED_STATUSES)}"}
+    for app in applications:
+        if app["id"] == application_id:
+            app["status"] = status
+            return app
+    return {"error": f"No application with id {application_id}"}
 
 
 if __name__ == "__main__":
