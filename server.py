@@ -1,37 +1,69 @@
+import os
 from datetime import date, timedelta
+
+import psycopg
+from psycopg.rows import dict_row
 from fastmcp import FastMCP
 
 # Initialize the FastMCP server for tracking job applications.
 mcp = FastMCP("job-tracker")
 
-# Store job applications in a plain in-memory list for now.
-applications: list[dict] = []
+# Read the database connection string from the environment, so the password isn't in the code.
+DATABASE_URL = os.environ["DATABASE_URL"]
 
 # Allowed values for an application's status.
 ALLOWED_STATUSES = ["applied", "interview", "offer", "rejected"]
 
 
+def get_conn():
+    # Open a connection that returns each row as a dict.
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+
+
+def init_db():
+    # Create the applications table if it doesn't exist yet.
+    with get_conn() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS applications (
+                id SERIAL PRIMARY KEY,
+                company TEXT NOT NULL,
+                role TEXT NOT NULL,
+                status TEXT NOT NULL,
+                applied_on DATE NOT NULL
+            )
+        """)
+
+
+def to_dict(row):
+    # Convert a database row to a plain dict, with the date as an ISO string.
+    row = dict(row)
+    row["applied_on"] = row["applied_on"].isoformat()
+    return row
+
+
+# Make sure the table exists when the server loads.
+init_db()
+
+
 @mcp.tool()
 def add_application(company: str, role: str, status: str = "applied") -> dict:
     """Add a new job application and return it."""
-    # Assign a sequential integer ID starting at 1, and record today's date.
-    application = {
-        "id": len(applications) + 1,
-        "company": company,
-        "role": role,
-        "status": status,
-        "applied_on": date.today().isoformat(),
-    }
-    # Append the new application to the in-memory list.
-    applications.append(application)
-    return application
+    # Insert the row and get it back, including its generated id.
+    with get_conn() as conn:
+        row = conn.execute(
+            "INSERT INTO applications (company, role, status, applied_on) "
+            "VALUES (%s, %s, %s, %s) RETURNING *",
+            (company, role, status, date.today()),
+        ).fetchone()
+    return to_dict(row)
 
 
 @mcp.tool()
 def list_applications() -> list[dict]:
     """Return all applications as a list of dicts."""
-    # Return the current in-memory list of job applications.
-    return applications
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM applications ORDER BY id").fetchall()
+    return [to_dict(r) for r in rows]
 
 
 @mcp.tool()
@@ -41,26 +73,30 @@ def update_status(application_id: int, status: str) -> dict:
     if status not in ALLOWED_STATUSES:
         return {"error": f"Status must be one of: {', '.join(ALLOWED_STATUSES)}"}
 
-    # Find the application by ID and update its status in place.
-    for app in applications:
-        if app["id"] == application_id:
-            app["status"] = status
-            return app
-
-    return {"error": f"No application with id {application_id}"}
+    # Update the row and return it, or report that the id doesn't exist.
+    with get_conn() as conn:
+        row = conn.execute(
+            "UPDATE applications SET status = %s WHERE id = %s RETURNING *",
+            (status, application_id),
+        ).fetchone()
+    if row is None:
+        return {"error": f"No application with id {application_id}"}
+    return to_dict(row)
 
 
 @mcp.tool()
 def stale_applications(days: int = 7) -> list[dict]:
     """Return applications still waiting (applied or interview) for more than `days` days."""
-    # Work out the cutoff date: anything applied before this is stale.
+    # Anything applied before this date is stale.
     cutoff = date.today() - timedelta(days=days)
-    results = []
-    for app in applications:
-        applied_on = date.fromisoformat(app["applied_on"])
-        if app["status"] in ("applied", "interview") and applied_on < cutoff:
-            results.append(app)
-    return results
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM applications "
+            "WHERE status IN ('applied', 'interview') AND applied_on < %s "
+            "ORDER BY id",
+            (cutoff,),
+        ).fetchall()
+    return [to_dict(r) for r in rows]
 
 
 if __name__ == "__main__":
