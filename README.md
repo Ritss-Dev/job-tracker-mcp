@@ -86,3 +86,13 @@ Update the status of application 1 to interview
 - Delete an application
 - Search and filter by company or status
 - Weekly summary of applications
+
+## Tools
+
+- `add_application(company, role, status="applied")`: add a new application
+- `list_applications()`: list all applications
+- `search_applications(company="", status="")`: filter by partial company name and/or status
+- `update_status(application_id, status)`: change an application's status
+- `delete_application(application_id)`: delete an application
+- `stale_applications(days=7)`: applications still at applied or interview after N days
+- `weekly_summary(days=7)`: totals by status, new applications, and stale count
